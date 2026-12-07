@@ -7,11 +7,13 @@
 namespace fm {
 class BookmarkStore;
 class FileOpsService;
+namespace search { class SearchService; }
 }
 class OperationQueueWidget;
 class PathBar;
 class PlacesPanel;
 class PreviewPane;
+class SearchPanel;
 class QAction;
 class QActionGroup;
 class QDockWidget;
@@ -75,9 +77,18 @@ private:
     void copyOrMoveToOtherPane(bool move);
     void toggleBookmark();
     void setViewMode(FilePane::ViewMode mode);
+    void transfer(const QStringList &sources, const QString &dest, bool move);
+    void openPath(const QString &path);   // folder: browse; file: open
+    void revealPath(const QString &path); // show item selected in its folder
+    void showSearch();
+    void showDuplicates();
+    void showDiskUsage();
 
     fm::FileOpsService *m_ops = nullptr;
     fm::BookmarkStore *m_bookmarks = nullptr;
+    fm::search::SearchService *m_search = nullptr;
+    SearchPanel *m_searchPanel = nullptr;
+    QDockWidget *m_searchDock = nullptr;
 
     QFileSystemModel *m_dirModel = nullptr;
     QTreeView *m_tree = nullptr;
@@ -131,4 +142,7 @@ private:
     QAction *m_moveToOtherAct = nullptr;
     QAction *m_bookmarkAct = nullptr;
     QAction *m_themeActs[3] = {nullptr, nullptr, nullptr};
+    QAction *m_searchAct = nullptr;
+    QAction *m_duplicatesAct = nullptr;
+    QAction *m_diskUsageAct = nullptr;
 };

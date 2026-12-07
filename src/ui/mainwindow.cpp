@@ -1,6 +1,11 @@
 #include "mainwindow.h"
 
 #include "bookmarkstore.h"
+#include "conflictprompt.h"
+#include "diskusagedialog.h"
+#include "duplicatesdialog.h"
+#include "search/searchservice.h"
+#include "searchpanel.h"
 #include "navigationcontroller.h"
 #include "operationqueuewidget.h"
 #include "pathbar.h"
@@ -55,6 +60,7 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
     : QMainWindow(parent)
     , m_ops(new FileOpsService(this))
     , m_bookmarks(new BookmarkStore(this))
+    , m_search(new search::SearchService(search::SearchService::defaultDatabasePath(), this))
 {
     setWindowTitle(tr("File Manager"));
     resize(1280, 760);
@@ -72,6 +78,11 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
     connect(m_ops, &FileOpsService::undoAvailableChanged, this, &MainWindow::updateActions);
     connect(m_ops, &FileOpsService::operationFinished, this, [this](const OperationInfo &info) {
         updateStatus();
+        // Keep the search index in step with what we just changed.
+        if (!info.destination.isEmpty())
+            m_search->refreshDirectory(info.destination);
+        for (const QString &src : info.sources)
+            m_search->refreshDirectory(QFileInfo(src).absolutePath());
         if (info.state == OperationState::CompletedWithErrors || info.state == OperationState::Failed) {
             m_queueDock->show();
             statusBar()->showMessage(tr("%1: %n error(s)", nullptr, int(info.errors.size()))
@@ -176,6 +187,16 @@ void MainWindow::createPanes()
     addDockWidget(Qt::RightDockWidgetArea, m_previewDock);
     resizeDocks({m_previewDock}, {300}, Qt::Horizontal);
 
+    m_searchPanel = new SearchPanel(m_search, this);
+    m_searchDock = new QDockWidget(tr("Search"), this);
+    m_searchDock->setObjectName(QStringLiteral("searchDock"));
+    m_searchDock->setWidget(m_searchPanel);
+    addDockWidget(Qt::BottomDockWidgetArea, m_searchDock);
+    tabifyDockWidget(m_queueDock, m_searchDock);
+    m_searchDock->hide();
+    connect(m_searchPanel, &SearchPanel::openRequested, this, &MainWindow::openPath);
+    connect(m_searchPanel, &SearchPanel::revealRequested, this, &MainWindow::revealPath);
+
     m_statusItems = new QLabel;
     m_statusSpace = new QLabel;
     statusBar()->addWidget(m_statusItems, 1);
@@ -272,6 +293,12 @@ void MainWindow::createActions()
             p->focusView();
         }
     });
+
+    m_searchAct = make(tr("Search Everywhere…"), QStyle::SP_FileDialogContentsView,
+                       QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_F), &MainWindow::showSearch);
+    m_duplicatesAct = make(tr("Find Duplicate Files…"), none, {}, &MainWindow::showDuplicates);
+    m_diskUsageAct = make(tr("Disk Usage…"), QStyle::SP_DriveHDIcon, QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_U),
+                          &MainWindow::showDiskUsage);
 
     m_bookmarkAct = make(tr("Bookmark This Folder"), none, QKeySequence(Qt::CTRL | Qt::Key_D),
                          &MainWindow::toggleBookmark);
@@ -402,6 +429,18 @@ void MainWindow::createMenusAndToolbar()
             m_bookmarksMenu->addAction(tr("No bookmarks yet"))->setEnabled(false);
     });
 
+    QMenu *toolsMenu = menuBar()->addMenu(tr("&Tools"));
+    toolsMenu->addAction(m_searchAct);
+    toolsMenu->addAction(m_duplicatesAct);
+    toolsMenu->addAction(m_diskUsageAct);
+    toolsMenu->addSeparator();
+    toolsMenu->addAction(tr("Index This Folder for Search"), this, [this] {
+        m_search->addRoot(m_active->currentPath());
+        m_searchDock->show();
+        m_searchDock->raise();
+    });
+    viewMenu->addAction(m_searchDock->toggleViewAction());
+
     QToolBar *tb = addToolBar(tr("Navigation"));
     tb->setObjectName(QStringLiteral("navigationToolbar"));
     tb->setMovable(false);
@@ -444,6 +483,8 @@ void MainWindow::createMenusAndToolbar()
     tb->addAction(m_listAct);
     tb->addSeparator();
     tb->addAction(m_splitAct);
+    tb->addAction(m_searchAct);
+    tb->addAction(m_diskUsageAct);
 }
 
 // ------------------------------------------------------------- session ----
@@ -655,6 +696,7 @@ void MainWindow::syncToActivePane()
     const QString path = m_active->currentPath();
     m_pathBar->setPath(path);
     m_places->setCurrentPath(path);
+    m_searchPanel->setCurrentFolder(path);
 
     const QModelIndex treeIdx = m_dirModel->index(path);
     m_tree->setCurrentIndex(treeIdx);
@@ -811,10 +853,7 @@ void MainWindow::copyOrMoveToOtherPane(bool move)
     const QStringList paths = m_active->selectedPaths();
     if (!target || paths.isEmpty())
         return;
-    if (move)
-        m_ops->move(paths, target->currentPath());
-    else
-        m_ops->copy(paths, target->currentPath());
+    transfer(paths, target->currentPath(), move);
 }
 
 void MainWindow::toggleBookmark()
@@ -877,13 +916,9 @@ void MainWindow::paste()
     if (mime->data(QStringLiteral("x-special/gnome-copied-files")).startsWith("cut"))
         cut = true;
 
-    const QString dest = m_active->currentPath();
-    if (cut) {
-        m_ops->move(sources, dest);
+    transfer(sources, m_active->currentPath(), cut);
+    if (cut)
         QApplication::clipboard()->clear();
-    } else {
-        m_ops->copy(sources, dest);
-    }
 }
 
 void MainWindow::renameSelection()
@@ -952,4 +987,60 @@ void MainWindow::showProperties()
     if (paths.isEmpty())
         paths << m_active->currentPath();
     (new PropertiesDialog(paths, this))->show();
+}
+
+// ----------------------------------------------------------- Phase 4 ----
+
+void MainWindow::transfer(const QStringList &sources, const QString &dest, bool move)
+{
+    ConflictPolicy policy;
+    if (!askConflictPolicy(this, sources, dest, move, &policy))
+        return;
+    if (move)
+        m_ops->move(sources, dest, policy);
+    else
+        m_ops->copy(sources, dest, policy);
+}
+
+void MainWindow::openPath(const QString &path)
+{
+    if (QFileInfo(path).isDir())
+        m_active->navigation()->navigateTo(path);
+    else
+        QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+}
+
+void MainWindow::revealPath(const QString &path)
+{
+    const QFileInfo fi(path);
+    if (!fi.exists()) {
+        statusBar()->showMessage(tr("\"%1\" no longer exists").arg(QDir::toNativeSeparators(path)), 4000);
+        return;
+    }
+    if (m_active->navigation()->navigateTo(fi.absolutePath()))
+        m_active->selectPath(fi.absoluteFilePath());
+    raise();
+    activateWindow();
+}
+
+void MainWindow::showSearch()
+{
+    m_searchDock->show();
+    m_searchDock->raise();
+    m_searchPanel->focusQuery();
+}
+
+void MainWindow::showDuplicates()
+{
+    auto *dialog = new DuplicatesDialog(m_ops, m_active->currentPath(), this);
+    connect(dialog, &DuplicatesDialog::revealRequested, this, &MainWindow::revealPath);
+    dialog->show();
+}
+
+void MainWindow::showDiskUsage()
+{
+    auto *dialog = new DiskUsageDialog(m_active->currentPath(), this);
+    connect(dialog, &DiskUsageDialog::openRequested, this, &MainWindow::openPath);
+    connect(dialog, &DiskUsageDialog::revealRequested, this, &MainWindow::revealPath);
+    dialog->show();
 }

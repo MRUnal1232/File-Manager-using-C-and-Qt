@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(QtFileManager VERSION 0.3.0 LANGUAGES CXX)
+project(QtFileManager VERSION 0.4.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -7,7 +7,7 @@ set(CMAKE_AUTOMOC ON)
 
 option(QFM_BUILD_TESTS "Build unit tests" ON)
 
-find_package(Qt6 6.2 REQUIRED COMPONENTS Core Concurrent Widgets)
+find_package(Qt6 6.2 REQUIRED COMPONENTS Core Concurrent Sql Widgets)
 
 if(MSVC)
     add_compile_options(/W4 /permissive-)
@@ -24,6 +24,16 @@ add_library(fmcore STATIC
     src/core/bookmarkstore.cpp
     src/core/preview/textpreview.h
     src/core/preview/textpreview.cpp
+    src/core/search/searchquery.h
+    src/core/search/searchquery.cpp
+    src/core/search/searchindex.h
+    src/core/search/searchindex.cpp
+    src/core/search/searchservice.h
+    src/core/search/searchservice.cpp
+    src/core/duplicates/duplicatefinder.h
+    src/core/duplicates/duplicatefinder.cpp
+    src/core/diskusage/diskanalyzer.h
+    src/core/diskusage/diskanalyzer.cpp
     src/core/platform/trash.h
     src/core/platform/trash.cpp
     src/core/services/fileoperation.h
@@ -32,7 +42,7 @@ add_library(fmcore STATIC
     src/core/services/fileopsservice.cpp
 )
 target_include_directories(fmcore PUBLIC src/core)
-target_link_libraries(fmcore PUBLIC Qt6::Core Qt6::Concurrent)
+target_link_libraries(fmcore PUBLIC Qt6::Core Qt6::Concurrent Qt6::Sql)
 
 add_executable(qfilemanager
     src/main.cpp
@@ -48,6 +58,16 @@ add_executable(qfilemanager
     src/ui/codehighlighter.cpp
     src/ui/thememanager.h
     src/ui/thememanager.cpp
+    src/ui/searchpanel.h
+    src/ui/searchpanel.cpp
+    src/ui/duplicatesdialog.h
+    src/ui/duplicatesdialog.cpp
+    src/ui/diskusagedialog.h
+    src/ui/diskusagedialog.cpp
+    src/ui/treemapwidget.h
+    src/ui/treemapwidget.cpp
+    src/ui/conflictprompt.h
+    src/ui/conflictprompt.cpp
     src/ui/pathbar.h
     src/ui/pathbar.cpp
     src/ui/operationqueuewidget.h

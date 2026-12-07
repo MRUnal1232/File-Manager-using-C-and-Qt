@@ -9,8 +9,8 @@ A fast, cross-platform desktop file manager written in C++17 with Qt 6 Widgets.
 | 1. Setup & UI skeleton | CMake project, main window, folder tree, details/list/icon views, back/forward/up/home, breadcrumb path bar | Done |
 | 2. Core file operations | Threaded operation queue: copy, move, Trash, permanent delete; pause/resume/cancel; progress, speed and ETA; undo | Done |
 | 3. Usability | Tabs, split view, bookmarks & Places sidebar, preview pane, light/dark themes | Done |
-| 4. Advanced features | Indexed search, duplicate finder, disk-usage visualiser | Next |
-| 5. Organiser & polish | Rule engine, batch rename | Planned |
+| 4. Advanced features | Indexed search, duplicate finder, disk-usage visualiser | Done |
+| 5. Organiser & polish | Rule engine, batch rename | Next |
 
 ## Features so far
 
@@ -35,6 +35,14 @@ A fast, cross-platform desktop file manager written in C++17 with Qt 6 Widgets.
   (C/C++, Python, JS/TS, Java, C#, Rust, Go, shell, CMake, JSON, XML/HTML, CSS, SQL, Markdown),
   file details for everything else; loaded on a worker thread
 - **Themes**: View → Theme → System / Light / Dark
+- **Indexed search** (Ctrl+Shift+F): SQLite index of chosen folders (Search → Index), kept current by
+  `QFileSystemWatcher` and by the app's own file operations. Query filters:
+  `report size:>100MB type:pdf modified:7d`, `size:1MB..2GB`, `type:image|video|audio|document|archive|code|folder`,
+  `ext:cpp,h`, `modified:>2026-01-31`, `in:C:/Projects`, `"exact phrase"`. 10,100 files index in ~0.15 s; queries take ~1 ms
+- **Duplicate finder** (Tools menu): groups by size, then SHA-256 of the first 64 KiB, then a full SHA-256;
+  hard links aren't counted twice. Auto-selects all but the newest copy; move to Trash (undoable) or replace with hard links
+- **Disk usage** (Ctrl+Shift+U): squarified treemap of the current folder, two levels deep; click to zoom, right-click to open
+- **Name conflicts**: paste, drag and drop, F5/F6 ask Replace / Skip / Keep both when names clash
 
 ## Architecture
 
@@ -44,6 +52,11 @@ src/
     navigationcontroller.*    Controller: current folder, history stacks, recent locations
     bookmarkstore.*           Bookmarked folders, persisted in QSettings
     preview/textpreview.*     Text detection, encoding and truncation for the preview pane
+    search/searchquery.*      Query parser (size:/type:/ext:/modified:/in:)
+    search/searchindex.*      SQLite index: crawl, incremental refresh, queries
+    search/searchservice.*    Background indexing, file watching, async search
+    duplicates/duplicatefinder.*  Size → partial hash → full hash; hard-link replacement
+    diskusage/diskanalyzer.*  Recursive size tree and squarified treemap layout
     services/fileoperation.*  Operation/undo data types
     services/fileopsservice.* Service: threaded queue, pause/resume/cancel, undo log
     platform/trash.*          Platform layer: Trash / Recycle Bin, restore
@@ -54,6 +67,10 @@ src/
     previewpane.*             Image / text / info preview (async)
     codehighlighter.*         Regex syntax highlighter for the preview
     thememanager.*            System / light / dark themes
+    searchpanel.*             Search dock
+    duplicatesdialog.*        Duplicate review and clean-up
+    diskusagedialog.*, treemapwidget.*  Disk usage view
+    conflictprompt.*          Replace / Skip / Keep both dialog
     pathbar.*                 Breadcrumb / editable path bar
     operationqueuewidget.*    Progress rows with pause/resume/cancel
     propertiesdialog.*        Item properties
@@ -66,7 +83,7 @@ is queued, cancellable and undoable.
 
 ## Building
 
-Requirements: CMake ≥ 3.16, a C++17 compiler, Qt ≥ 6.2 (Core, Concurrent, Widgets, Test).
+Requirements: CMake ≥ 3.16, a C++17 compiler, Qt ≥ 6.2 (Core, Concurrent, Sql with the SQLite driver, Widgets, Test).
 
 **Qt Creator:** File → Open File or Project → `CMakeLists.txt` → pick a Qt 6 kit → Run.
 

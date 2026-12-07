@@ -1,5 +1,6 @@
 #include "filepane.h"
 
+#include "conflictprompt.h"
 #include "navigationcontroller.h"
 #include "services/fileopsservice.h"
 
@@ -292,13 +293,20 @@ void FilePane::handleDrop(QDropEvent *event)
     else
         isMove = QStorageInfo(sources.first()).rootPath() == QStorageInfo(dest).rootPath();
 
-    if (isMove)
-        m_ops->move(sources, dest);
-    else
-        m_ops->copy(sources, dest);
-
     // Report Copy back to the drag source so a view never deletes rows itself.
     event->setDropAction(Qt::CopyAction);
     event->accept();
+
+    // Ask about name clashes after the drop returns: a modal dialog inside a
+    // drop handler would block the drag source (notably on Windows).
+    QTimer::singleShot(0, this, [this, sources, dest, isMove] {
+        ConflictPolicy policy;
+        if (!askConflictPolicy(this, sources, dest, isMove, &policy))
+            return;
+        if (isMove)
+            m_ops->move(sources, dest, policy);
+        else
+            m_ops->copy(sources, dest, policy);
+    });
     emit activated(this);
 }
