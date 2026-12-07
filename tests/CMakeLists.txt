@@ -6,3 +6,5 @@ endfunction()
 
 qfm_add_test(tst_navigationcontroller)
 qfm_add_test(tst_fileopsservice)
+qfm_add_test(tst_bookmarkstore)
+qfm_add_test(tst_textpreview)

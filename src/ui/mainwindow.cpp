@@ -1,10 +1,14 @@
 #include "mainwindow.h"
 
+#include "bookmarkstore.h"
 #include "navigationcontroller.h"
 #include "operationqueuewidget.h"
 #include "pathbar.h"
+#include "placespanel.h"
+#include "previewpane.h"
 #include "propertiesdialog.h"
 #include "services/fileopsservice.h"
+#include "thememanager.h"
 
 #include <QAction>
 #include <QActionGroup>
@@ -14,27 +18,24 @@
 #include <QDesktopServices>
 #include <QDir>
 #include <QDockWidget>
-#include <QDragEnterEvent>
-#include <QDropEvent>
 #include <QFileInfo>
 #include <QFileSystemModel>
-#include <QHeaderView>
 #include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
-#include <QListView>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QMimeData>
 #include <QSettings>
 #include <QSplitter>
-#include <QStackedWidget>
 #include <QStatusBar>
 #include <QStorageInfo>
 #include <QStyle>
-#include <QTimer>
+#include <QTabBar>
+#include <QTabWidget>
 #include <QToolBar>
+#include <QToolButton>
 #include <QTreeView>
 #include <QUrl>
 
@@ -42,23 +43,32 @@ using namespace fm;
 
 namespace {
 const char kCutMime[] = "application/x-qfm-cut";
+
+QString folderTitle(const QString &path)
+{
+    const QString name = QDir(path).dirName();
+    return name.isEmpty() ? QDir::toNativeSeparators(path) : name;
 }
+} // namespace
 
 MainWindow::MainWindow(const QString &startPath, QWidget *parent)
     : QMainWindow(parent)
-    , m_nav(new NavigationController(this))
     , m_ops(new FileOpsService(this))
+    , m_bookmarks(new BookmarkStore(this))
 {
     setWindowTitle(tr("File Manager"));
-    resize(1100, 700);
+    resize(1280, 760);
+    {
+        QSettings s;
+        m_bookmarks->load(s);
+        ThemeManager::apply(ThemeManager::fromString(s.value(QStringLiteral("view/theme")).toString()));
+    }
 
-    createModels();
-    createViews();
+    createSidebar();
+    createPanes();
     createActions();
     createMenusAndToolbar();
 
-    connect(m_nav, &NavigationController::currentPathChanged, this, &MainWindow::onPathChanged);
-    connect(m_nav, &NavigationController::historyChanged, this, &MainWindow::updateActions);
     connect(m_ops, &FileOpsService::undoAvailableChanged, this, &MainWindow::updateActions);
     connect(m_ops, &FileOpsService::operationFinished, this, [this](const OperationInfo &info) {
         updateStatus();
@@ -70,84 +80,86 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
     });
     connect(QApplication::clipboard(), &QClipboard::dataChanged, this, &MainWindow::updateActions);
 
-    restoreSettings();
-    if (!m_nav->navigateTo(startPath.isEmpty() ? QDir::homePath() : startPath))
-        m_nav->home();
-    updateActions();
+    restoreSession(startPath);
 }
 
 MainWindow::~MainWindow() = default;
 
 // ---------------------------------------------------------------- setup ----
 
-void MainWindow::createModels()
+void MainWindow::createSidebar()
 {
+    m_places = new PlacesPanel(m_bookmarks);
+    connect(m_places, &PlacesPanel::navigateRequested, this, [this](const QString &p) {
+        if (m_active && !m_active->navigation()->navigateTo(p))
+            statusBar()->showMessage(tr("\"%1\" is not available").arg(QDir::toNativeSeparators(p)), 4000);
+    });
+    connect(m_places, &PlacesPanel::openInNewTabRequested, this, [this](const QString &p) {
+        addTab(sideOf(m_active), p);
+    });
+
     m_dirModel = new QFileSystemModel(this);
     m_dirModel->setFilter(QDir::AllDirs | QDir::NoDotAndDotDot | QDir::Drives);
     m_dirModel->setReadOnly(true);
     m_dirModel->setRootPath(QString());
 
-    // QFileSystemModel loads directories lazily on its own thread, which keeps
-    // folders with 100k+ entries responsive.
-    m_fileModel = new QFileSystemModel(this);
-    m_fileModel->setFilter(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::System);
-    m_fileModel->setReadOnly(true); // all writes go through FileOpsService
-    m_fileModel->setNameFilterDisables(false);
-    connect(m_fileModel, &QFileSystemModel::directoryLoaded, this, &MainWindow::updateStatus);
-    connect(m_fileModel, &QFileSystemModel::rowsInserted, this, &MainWindow::updateStatus);
-    connect(m_fileModel, &QFileSystemModel::rowsRemoved, this, &MainWindow::updateStatus);
-}
-
-void MainWindow::createViews()
-{
     m_tree = new QTreeView;
     m_tree->setModel(m_dirModel);
     m_tree->setHeaderHidden(true);
     for (int c = 1; c < m_dirModel->columnCount(); ++c)
         m_tree->hideColumn(c);
-    m_tree->setAcceptDrops(true);
-    m_tree->viewport()->installEventFilter(this);
     connect(m_tree, &QTreeView::clicked, this, [this](const QModelIndex &idx) {
-        m_nav->navigateTo(m_dirModel->filePath(idx));
+        if (m_active)
+            m_active->navigation()->navigateTo(m_dirModel->filePath(idx));
     });
+}
 
-    m_detailsView = new QTreeView;
-    m_detailsView->setModel(m_fileModel);
-    m_detailsView->setRootIsDecorated(false);
-    m_detailsView->setItemsExpandable(false);
-    m_detailsView->setSortingEnabled(true);
-    m_detailsView->sortByColumn(0, Qt::AscendingOrder);
-    m_detailsView->setUniformRowHeights(true);
-    m_detailsView->header()->resizeSection(0, 320);
-
-    m_listView = new QListView;
-    m_listView->setModel(m_fileModel);
-    m_listView->setWrapping(true);
-    m_listView->setResizeMode(QListView::Adjust);
-
-    for (QAbstractItemView *view : {static_cast<QAbstractItemView *>(m_detailsView),
-                                    static_cast<QAbstractItemView *>(m_listView)}) {
-        view->setSelectionMode(QAbstractItemView::ExtendedSelection);
-        view->setEditTriggers(QAbstractItemView::NoEditTriggers);
-        view->setDragEnabled(true);
-        view->setAcceptDrops(true);
-        view->setDropIndicatorShown(true);
-        view->setContextMenuPolicy(Qt::CustomContextMenu);
-        view->viewport()->installEventFilter(this);
-        connect(view, &QAbstractItemView::activated, this, &MainWindow::activateIndex);
-        connect(view, &QWidget::customContextMenuRequested, this, &MainWindow::showContextMenu);
+void MainWindow::createPanes()
+{
+    m_paneSplitter = new QSplitter(Qt::Horizontal);
+    m_paneSplitter->setChildrenCollapsible(false);
+    for (Side side : {Left, Right}) {
+        auto *tabs = new QTabWidget;
+        tabs->setDocumentMode(true);
+        tabs->setTabsClosable(true);
+        tabs->setMovable(true);
+        tabs->setUsesScrollButtons(true);
+        auto *plus = new QToolButton(tabs);
+        plus->setText(QStringLiteral("+"));
+        plus->setAutoRaise(true);
+        plus->setToolTip(tr("New Tab (Ctrl+T)"));
+        tabs->setCornerWidget(plus, Qt::TopRightCorner);
+        connect(plus, &QToolButton::clicked, this, [this, side] {
+            const FilePane *current = paneAt(side, m_tabs[side]->currentIndex());
+            addTab(side, current ? current->currentPath() : QDir::homePath());
+        });
+        connect(tabs, &QTabWidget::tabCloseRequested, this, [this, side](int i) { closeTab(side, i); });
+        connect(tabs->tabBar(), &QTabBar::tabBarDoubleClicked, this, [this, side](int i) {
+            if (i < 0)
+                addTab(side, m_active ? m_active->currentPath() : QDir::homePath());
+        });
+        connect(tabs, &QTabWidget::currentChanged, this, [this, side](int i) {
+            if (FilePane *pane = paneAt(side, i))
+                setActivePane(pane);
+        });
+        m_tabs[side] = tabs;
+        m_paneSplitter->addWidget(tabs);
     }
+    m_tabs[Right]->hide();
 
-    m_viewStack = new QStackedWidget;
-    m_viewStack->addWidget(m_detailsView);
-    m_viewStack->addWidget(m_listView);
+    auto *sidebar = new QSplitter(Qt::Vertical);
+    sidebar->addWidget(m_places);
+    sidebar->addWidget(m_tree);
+    sidebar->setStretchFactor(1, 1);
+    sidebar->setSizes({280, 420});
 
-    auto *splitter = new QSplitter(Qt::Horizontal);
-    splitter->addWidget(m_tree);
-    splitter->addWidget(m_viewStack);
-    splitter->setStretchFactor(1, 1);
-    splitter->setSizes({260, 840});
-    setCentralWidget(splitter);
+    auto *main = new QSplitter(Qt::Horizontal);
+    main->setObjectName(QStringLiteral("mainSplitter"));
+    main->addWidget(sidebar);
+    main->addWidget(m_paneSplitter);
+    main->setStretchFactor(1, 1);
+    main->setSizes({240, 1040});
+    setCentralWidget(main);
 
     m_queueWidget = new OperationQueueWidget(m_ops, this);
     m_queueDock = new QDockWidget(tr("Operations"), this);
@@ -156,6 +168,13 @@ void MainWindow::createViews()
     addDockWidget(Qt::BottomDockWidgetArea, m_queueDock);
     m_queueDock->hide();
     connect(m_ops, &FileOpsService::operationAdded, m_queueDock, &QWidget::show);
+
+    m_preview = new PreviewPane(this);
+    m_previewDock = new QDockWidget(tr("Preview"), this);
+    m_previewDock->setObjectName(QStringLiteral("previewDock"));
+    m_previewDock->setWidget(m_preview);
+    addDockWidget(Qt::RightDockWidgetArea, m_previewDock);
+    resizeDocks({m_previewDock}, {300}, Qt::Horizontal);
 
     m_statusItems = new QLabel;
     m_statusSpace = new QLabel;
@@ -178,20 +197,19 @@ void MainWindow::createActions()
     };
     const auto none = QStyle::SP_CustomBase;
 
-    m_backAct = new QAction(style()->standardIcon(QStyle::SP_ArrowBack), tr("Back"), this);
+    m_backAct = make(tr("Back"), QStyle::SP_ArrowBack, {}, nullptr);
     m_backAct->setShortcuts(QKeySequence::Back);
-    connect(m_backAct, &QAction::triggered, m_nav, &NavigationController::back);
-    m_forwardAct = new QAction(style()->standardIcon(QStyle::SP_ArrowForward), tr("Forward"), this);
+    connect(m_backAct, &QAction::triggered, this, [this] { m_active->navigation()->back(); });
+    m_forwardAct = make(tr("Forward"), QStyle::SP_ArrowForward, {}, nullptr);
     m_forwardAct->setShortcuts(QKeySequence::Forward);
-    connect(m_forwardAct, &QAction::triggered, m_nav, &NavigationController::forward);
-    m_upAct = new QAction(style()->standardIcon(QStyle::SP_ArrowUp), tr("Up"), this);
-    m_upAct->setShortcut(QKeySequence(Qt::ALT | Qt::Key_Up));
-    connect(m_upAct, &QAction::triggered, m_nav, &NavigationController::up);
-    m_homeAct = new QAction(style()->standardIcon(QStyle::SP_DirHomeIcon), tr("Home"), this);
-    m_homeAct->setShortcut(QKeySequence(Qt::ALT | Qt::Key_Home));
-    connect(m_homeAct, &QAction::triggered, m_nav, &NavigationController::home);
+    connect(m_forwardAct, &QAction::triggered, this, [this] { m_active->navigation()->forward(); });
+    m_upAct = make(tr("Up"), QStyle::SP_ArrowUp, QKeySequence(Qt::ALT | Qt::Key_Up), nullptr);
+    connect(m_upAct, &QAction::triggered, this, [this] { m_active->navigation()->up(); });
+    m_homeAct = make(tr("Home"), QStyle::SP_DirHomeIcon, QKeySequence(Qt::ALT | Qt::Key_Home), nullptr);
+    connect(m_homeAct, &QAction::triggered, this, [this] { m_active->navigation()->home(); });
 
     m_openAct = make(tr("Open"), none, {}, &MainWindow::openSelection);
+    m_openNewTabAct = make(tr("Open in New Tab"), none, {}, &MainWindow::openSelectionInNewTab);
     m_copyAct = make(tr("Copy"), none, QKeySequence::Copy, nullptr);
     connect(m_copyAct, &QAction::triggered, this, [this] { copySelection(false); });
     m_cutAct = make(tr("Cut"), none, QKeySequence::Cut, nullptr);
@@ -206,23 +224,66 @@ void MainWindow::createActions()
     m_newFileAct = make(tr("New File"), QStyle::SP_FileIcon, {}, &MainWindow::newFile);
     m_propertiesAct = make(tr("Properties"), QStyle::SP_FileDialogInfoView,
                            QKeySequence(Qt::ALT | Qt::Key_Return), &MainWindow::showProperties);
-    m_undoAct = make(tr("Undo"), none, QKeySequence::Undo, &MainWindow::undo);
+    m_undoAct = make(tr("Undo"), none, QKeySequence::Undo, nullptr);
+    connect(m_undoAct, &QAction::triggered, this, [this] {
+        if (m_ops->canUndo())
+            m_ops->undo();
+    });
+    m_copyToOtherAct = make(tr("Copy to Other Pane"), none, QKeySequence(Qt::Key_F5), nullptr);
+    connect(m_copyToOtherAct, &QAction::triggered, this, [this] { copyOrMoveToOtherPane(false); });
+    m_moveToOtherAct = make(tr("Move to Other Pane"), none, QKeySequence(Qt::Key_F6), nullptr);
+    connect(m_moveToOtherAct, &QAction::triggered, this, [this] { copyOrMoveToOtherPane(true); });
 
-    // File actions only fire while the file views have focus, so Ctrl+C or
+    // File actions only fire while a file view has focus, so Ctrl+C or
     // Delete in the path bar / filter box keep their text-editing meaning.
     for (QAction *a : {m_openAct, m_copyAct, m_cutAct, m_pasteAct, m_renameAct, m_trashAct, m_deleteAct,
-                       m_propertiesAct}) {
+                       m_propertiesAct, m_copyToOtherAct, m_moveToOtherAct}) {
         a->setShortcutContext(Qt::WidgetWithChildrenShortcut);
-        m_viewStack->addAction(a);
+        m_paneSplitter->addAction(a);
     }
+
+    m_newTabAct = make(tr("New Tab"), none, QKeySequence::AddTab, nullptr);
+    connect(m_newTabAct, &QAction::triggered, this, [this] {
+        addTab(sideOf(m_active), m_active ? m_active->currentPath() : QDir::homePath());
+    });
+    m_closeTabAct = make(tr("Close Tab"), none, QKeySequence::Close, nullptr);
+    connect(m_closeTabAct, &QAction::triggered, this, [this] {
+        const Side side = sideOf(m_active);
+        closeTab(side, m_tabs[side]->indexOf(m_active));
+    });
+    m_nextTabAct = make(tr("Next Tab"), none, {}, nullptr);
+    m_nextTabAct->setShortcuts({QKeySequence(Qt::CTRL | Qt::Key_Tab), QKeySequence(Qt::CTRL | Qt::Key_PageDown)});
+    connect(m_nextTabAct, &QAction::triggered, this, [this] { cycleTab(1); });
+    m_prevTabAct = make(tr("Previous Tab"), none, {}, nullptr);
+    m_prevTabAct->setShortcuts({QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Tab),
+                                QKeySequence(Qt::CTRL | Qt::Key_PageUp)});
+    connect(m_prevTabAct, &QAction::triggered, this, [this] { cycleTab(-1); });
+
+    m_splitAct = make(tr("Split View"), none, QKeySequence(Qt::Key_F3), nullptr);
+    m_splitAct->setCheckable(true);
+    connect(m_splitAct, &QAction::toggled, this, &MainWindow::setSplit);
+    m_switchPaneAct = make(tr("Switch Pane\tTab"), none, {}, nullptr);
+    connect(m_switchPaneAct, &QAction::triggered, this, [this] {
+        if (!m_split)
+            return;
+        const Side other = sideOf(m_active) == Left ? Right : Left;
+        if (FilePane *p = paneAt(other, m_tabs[other]->currentIndex())) {
+            setActivePane(p);
+            p->focusView();
+        }
+    });
+
+    m_bookmarkAct = make(tr("Bookmark This Folder"), none, QKeySequence(Qt::CTRL | Qt::Key_D),
+                         &MainWindow::toggleBookmark);
 
     m_showHiddenAct = new QAction(tr("Show Hidden Files"), this);
     m_showHiddenAct->setCheckable(true);
     m_showHiddenAct->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_H));
     connect(m_showHiddenAct, &QAction::toggled, this, [this](bool on) {
-        QDir::Filters f = QDir::AllEntries | QDir::NoDotAndDotDot | QDir::System;
-        m_fileModel->setFilter(on ? f | QDir::Hidden : f);
-        QDir::Filters d = QDir::AllDirs | QDir::NoDotAndDotDot | QDir::Drives;
+        for (Side side : {Left, Right})
+            for (int i = 0; i < m_tabs[side]->count(); ++i)
+                paneAt(side, i)->setShowHidden(on);
+        const QDir::Filters d = QDir::AllDirs | QDir::NoDotAndDotDot | QDir::Drives;
         m_dirModel->setFilter(on ? d | QDir::Hidden : d);
     });
 
@@ -236,31 +297,41 @@ void MainWindow::createActions()
     for (QAction *a : modeGroup->actions())
         a->setCheckable(true);
     m_detailsAct->setChecked(true);
-    connect(m_detailsAct, &QAction::triggered, this, [this] { setViewMode(ViewMode::Details); });
-    connect(m_listAct, &QAction::triggered, this, [this] { setViewMode(ViewMode::List); });
-    connect(m_iconsAct, &QAction::triggered, this, [this] { setViewMode(ViewMode::Icons); });
+    connect(m_detailsAct, &QAction::triggered, this, [this] { setViewMode(FilePane::ViewMode::Details); });
+    connect(m_listAct, &QAction::triggered, this, [this] { setViewMode(FilePane::ViewMode::List); });
+    connect(m_iconsAct, &QAction::triggered, this, [this] { setViewMode(FilePane::ViewMode::Icons); });
+
+    auto *themeGroup = new QActionGroup(this);
+    const QString themeNames[3] = {tr("System"), tr("Light"), tr("Dark")};
+    const QString current = QSettings().value(QStringLiteral("view/theme"), QStringLiteral("system")).toString();
+    for (int i = 0; i < 3; ++i) {
+        const auto theme = static_cast<ThemeManager::Theme>(i);
+        m_themeActs[i] = new QAction(themeNames[i], themeGroup);
+        m_themeActs[i]->setCheckable(true);
+        m_themeActs[i]->setChecked(ThemeManager::toString(theme) == current);
+        connect(m_themeActs[i], &QAction::triggered, this, [theme] {
+            ThemeManager::apply(theme);
+            QSettings().setValue(QStringLiteral("view/theme"), ThemeManager::toString(theme));
+        });
+    }
 
     m_editPathAct = new QAction(tr("Edit Location"), this);
     m_editPathAct->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_L));
     m_filterAct = new QAction(tr("Filter"), this);
     m_filterAct->setShortcut(QKeySequence::Find);
-
-    for (QAbstractItemView *view : {static_cast<QAbstractItemView *>(m_detailsView),
-                                    static_cast<QAbstractItemView *>(m_listView)}) {
-        connect(view->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this] {
-            updateActions();
-            updateStatus();
-        });
-    }
 }
 
 void MainWindow::createMenusAndToolbar()
 {
     QMenu *fileMenu = menuBar()->addMenu(tr("&File"));
+    fileMenu->addAction(m_newTabAct);
+    fileMenu->addAction(m_closeTabAct);
+    fileMenu->addSeparator();
     fileMenu->addAction(m_newFolderAct);
     fileMenu->addAction(m_newFileAct);
     fileMenu->addSeparator();
     fileMenu->addAction(m_openAct);
+    fileMenu->addAction(m_openNewTabAct);
     fileMenu->addAction(m_propertiesAct);
     fileMenu->addSeparator();
     QAction *quit = fileMenu->addAction(tr("Quit"), this, &QWidget::close);
@@ -273,19 +344,33 @@ void MainWindow::createMenusAndToolbar()
     editMenu->addAction(m_copyAct);
     editMenu->addAction(m_pasteAct);
     editMenu->addSeparator();
+    editMenu->addAction(m_copyToOtherAct);
+    editMenu->addAction(m_moveToOtherAct);
+    editMenu->addSeparator();
     editMenu->addAction(m_renameAct);
     editMenu->addAction(m_trashAct);
     editMenu->addAction(m_deleteAct);
     editMenu->addSeparator();
-    editMenu->addAction(tr("Select All"), this, [this] { currentView()->selectAll(); });
+    editMenu->addAction(tr("Select All"), this, [this] { m_active->currentView()->selectAll(); });
 
     QMenu *viewMenu = menuBar()->addMenu(tr("&View"));
     viewMenu->addAction(m_detailsAct);
     viewMenu->addAction(m_listAct);
     viewMenu->addAction(m_iconsAct);
     viewMenu->addSeparator();
+    viewMenu->addAction(m_splitAct);
+    viewMenu->addAction(m_switchPaneAct);
+    viewMenu->addAction(m_nextTabAct);
+    viewMenu->addAction(m_prevTabAct);
+    viewMenu->addSeparator();
     viewMenu->addAction(m_showHiddenAct);
+    QAction *previewToggle = m_previewDock->toggleViewAction();
+    previewToggle->setShortcut(QKeySequence(Qt::ALT | Qt::Key_P));
+    viewMenu->addAction(previewToggle);
     viewMenu->addAction(m_queueDock->toggleViewAction());
+    QMenu *themeMenu = viewMenu->addMenu(tr("Theme"));
+    for (QAction *a : m_themeActs)
+        themeMenu->addAction(a);
 
     QMenu *goMenu = menuBar()->addMenu(tr("&Go"));
     goMenu->addAction(m_backAct);
@@ -296,8 +381,25 @@ void MainWindow::createMenusAndToolbar()
     m_recentMenu = goMenu->addMenu(tr("Recent Locations"));
     connect(m_recentMenu, &QMenu::aboutToShow, this, [this] {
         m_recentMenu->clear();
-        for (const QString &p : m_nav->recentLocations())
-            m_recentMenu->addAction(QDir::toNativeSeparators(p), this, [this, p] { m_nav->navigateTo(p); });
+        for (const QString &p : m_active->navigation()->recentLocations())
+            m_recentMenu->addAction(QDir::toNativeSeparators(p), this,
+                                    [this, p] { m_active->navigation()->navigateTo(p); });
+    });
+
+    m_bookmarksMenu = menuBar()->addMenu(tr("&Bookmarks"));
+    m_bookmarksMenu->addAction(m_bookmarkAct); // keeps the shortcut alive while the menu is closed
+    connect(m_bookmarksMenu, &QMenu::aboutToShow, this, [this] {
+        m_bookmarksMenu->clear();
+        m_bookmarksMenu->addAction(m_bookmarkAct);
+        m_bookmarksMenu->addSeparator();
+        for (const Bookmark &b : m_bookmarks->bookmarks()) {
+            QAction *a = m_bookmarksMenu->addAction(style()->standardIcon(QStyle::SP_DirLinkIcon), b.name, this,
+                                                    [this, p = b.path] { m_active->navigation()->navigateTo(p); });
+            a->setToolTip(QDir::toNativeSeparators(b.path));
+            a->setEnabled(QFileInfo(b.path).isDir());
+        }
+        if (m_bookmarks->bookmarks().isEmpty())
+            m_bookmarksMenu->addAction(tr("No bookmarks yet"))->setEnabled(false);
     });
 
     QToolBar *tb = addToolBar(tr("Navigation"));
@@ -312,7 +414,7 @@ void MainWindow::createMenusAndToolbar()
     m_pathBar->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     tb->addWidget(m_pathBar);
     connect(m_pathBar, &PathBar::pathRequested, this, [this](const QString &p) {
-        if (!m_nav->navigateTo(p))
+        if (!m_active->navigation()->navigateTo(p))
             QMessageBox::warning(this, tr("Location not found"),
                                  tr("\"%1\" is not a folder.").arg(QDir::toNativeSeparators(p)));
     });
@@ -323,7 +425,10 @@ void MainWindow::createMenusAndToolbar()
     m_filterEdit->setClearButtonEnabled(true);
     m_filterEdit->setMaximumWidth(220);
     tb->addWidget(m_filterEdit);
-    connect(m_filterEdit, &QLineEdit::textChanged, this, &MainWindow::applyFilter);
+    connect(m_filterEdit, &QLineEdit::textChanged, this, [this](const QString &text) {
+        if (m_active)
+            m_active->setNameFilter(text);
+    });
     connect(m_filterAct, &QAction::triggered, m_filterEdit, [this] {
         m_filterEdit->setFocus();
         m_filterEdit->selectAll();
@@ -337,15 +442,64 @@ void MainWindow::createMenusAndToolbar()
     tb->addSeparator();
     tb->addAction(m_detailsAct);
     tb->addAction(m_listAct);
+    tb->addSeparator();
+    tb->addAction(m_splitAct);
 }
 
-void MainWindow::restoreSettings()
+// ------------------------------------------------------------- session ----
+
+void MainWindow::restoreSession(const QString &startPath)
 {
     QSettings s;
     restoreGeometry(s.value(QStringLiteral("window/geometry")).toByteArray());
+    restoreState(s.value(QStringLiteral("window/state")).toByteArray());
     m_showHiddenAct->setChecked(s.value(QStringLiteral("view/showHidden"), false).toBool());
-    const int mode = s.value(QStringLiteral("view/mode"), 0).toInt();
-    setViewMode(static_cast<ViewMode>(qBound(0, mode, 2)));
+
+    if (!startPath.isEmpty()) {
+        addTab(Left, QFileInfo(startPath).isDir() ? startPath : QDir::homePath());
+        return;
+    }
+    for (Side side : {Left, Right}) {
+        const QString key = side == Left ? QStringLiteral("left") : QStringLiteral("right");
+        const QStringList paths = s.value(QStringLiteral("session/%1/tabs").arg(key)).toStringList();
+        const QList<QVariant> modes = s.value(QStringLiteral("session/%1/modes").arg(key)).toList();
+        for (int i = 0; i < paths.size(); ++i) {
+            if (!QFileInfo(paths.at(i)).isDir())
+                continue;
+            FilePane *pane = addTab(side, paths.at(i), false);
+            pane->setViewMode(static_cast<FilePane::ViewMode>(qBound(0, modes.value(i).toInt(), 2)));
+        }
+        const int current = s.value(QStringLiteral("session/%1/current").arg(key)).toInt();
+        if (current >= 0 && current < m_tabs[side]->count())
+            m_tabs[side]->setCurrentIndex(current);
+    }
+    if (m_tabs[Left]->count() == 0)
+        addTab(Left, QDir::homePath());
+    const bool split = s.value(QStringLiteral("session/split"), false).toBool() && m_tabs[Right]->count() > 0;
+    m_splitAct->setChecked(split);
+    setActivePane(paneAt(Left, m_tabs[Left]->currentIndex()));
+}
+
+void MainWindow::saveSession()
+{
+    QSettings s;
+    s.setValue(QStringLiteral("window/geometry"), saveGeometry());
+    s.setValue(QStringLiteral("window/state"), saveState());
+    s.setValue(QStringLiteral("view/showHidden"), m_showHiddenAct->isChecked());
+    for (Side side : {Left, Right}) {
+        const QString key = side == Left ? QStringLiteral("left") : QStringLiteral("right");
+        QStringList paths;
+        QList<QVariant> modes;
+        for (int i = 0; i < m_tabs[side]->count(); ++i) {
+            paths << paneAt(side, i)->currentPath();
+            modes << static_cast<int>(paneAt(side, i)->viewMode());
+        }
+        s.setValue(QStringLiteral("session/%1/tabs").arg(key), paths);
+        s.setValue(QStringLiteral("session/%1/modes").arg(key), modes);
+        s.setValue(QStringLiteral("session/%1/current").arg(key), m_tabs[side]->currentIndex());
+    }
+    s.setValue(QStringLiteral("session/split"), m_split);
+    m_bookmarks->save(s);
 }
 
 void MainWindow::closeEvent(QCloseEvent *event)
@@ -360,170 +514,215 @@ void MainWindow::closeEvent(QCloseEvent *event)
         }
         m_ops->cancelAll();
     }
-    QSettings s;
-    s.setValue(QStringLiteral("window/geometry"), saveGeometry());
-    s.setValue(QStringLiteral("view/showHidden"), m_showHiddenAct->isChecked());
-    s.setValue(QStringLiteral("view/mode"), static_cast<int>(m_viewMode));
+    saveSession();
     event->accept();
 }
 
-// ----------------------------------------------------------- navigation ----
+// ------------------------------------------------------- tabs & panes ----
 
-void MainWindow::onPathChanged(const QString &path)
+FilePane *MainWindow::paneAt(Side side, int index) const
 {
-    const QModelIndex root = m_fileModel->setRootPath(path);
-    m_detailsView->setRootIndex(root);
-    m_listView->setRootIndex(root);
-    m_detailsView->clearSelection();
-    m_listView->clearSelection();
+    return qobject_cast<FilePane *>(m_tabs[side]->widget(index));
+}
+
+MainWindow::Side MainWindow::sideOf(FilePane *pane) const
+{
+    return pane && m_tabs[Right]->indexOf(pane) >= 0 ? Right : Left;
+}
+
+FilePane *MainWindow::addTab(Side side, const QString &path, bool makeCurrent)
+{
+    auto *pane = new FilePane(m_ops);
+    pane->setShowHidden(m_showHiddenAct->isChecked());
+    pane->setTabSwitchesPane(m_split);
+    pane->setViewMode(m_active ? m_active->viewMode() : FilePane::ViewMode::Details);
+
+    connect(pane, &FilePane::pathChanged, this, [this, pane] {
+        updateTabTitle(pane);
+        if (pane == m_active)
+            syncToActivePane();
+    });
+    connect(pane, &FilePane::selectionChanged, this, [this, pane] {
+        if (pane == m_active) {
+            updateActions();
+            updateStatus();
+            updatePreview();
+        }
+    });
+    connect(pane, &FilePane::contentsChanged, this, [this, pane] {
+        if (pane == m_active)
+            updateStatus();
+    });
+    connect(pane->navigation(), &NavigationController::historyChanged, this, [this, pane] {
+        if (pane == m_active)
+            updateActions();
+    });
+    connect(pane, &FilePane::activated, this, &MainWindow::setActivePane);
+    connect(pane, &FilePane::contextMenuRequested, this, &MainWindow::showContextMenu);
+    connect(pane, &FilePane::openInNewTabRequested, this, [this, pane](const QString &p) {
+        addTab(sideOf(pane), p, false);
+    });
+    connect(pane, &FilePane::switchPaneRequested, m_switchPaneAct, &QAction::trigger);
+
+    if (!pane->navigation()->navigateTo(path))
+        pane->navigation()->home();
+
+    const QSignalBlocker block(m_tabs[side]); // activation is handled below
+    const int index = m_tabs[side]->addTab(pane, folderTitle(pane->currentPath()));
+    m_tabs[side]->setTabToolTip(index, QDir::toNativeSeparators(pane->currentPath()));
+    if (makeCurrent) {
+        m_tabs[side]->setCurrentIndex(index);
+        setActivePane(pane);
+        pane->focusView();
+    }
+    return pane;
+}
+
+void MainWindow::closeTab(Side side, int index)
+{
+    FilePane *pane = paneAt(side, index);
+    if (!pane)
+        return;
+    if (m_tabs[side]->count() == 1) {
+        if (side == Right)
+            m_splitAct->setChecked(false); // closing the last right tab closes the split
+        return; // the left side always keeps one tab
+    }
+    if (pane == m_active)
+        m_active = nullptr;
+    m_tabs[side]->removeTab(index);
+    pane->deleteLater();
+    if (!m_active)
+        setActivePane(paneAt(side, m_tabs[side]->currentIndex()));
+}
+
+void MainWindow::cycleTab(int delta)
+{
+    const Side side = sideOf(m_active);
+    const int n = m_tabs[side]->count();
+    if (n > 1)
+        m_tabs[side]->setCurrentIndex((m_tabs[side]->currentIndex() + delta + n) % n);
+}
+
+void MainWindow::setSplit(bool on)
+{
+    m_split = on;
+    if (on && m_tabs[Right]->count() == 0) {
+        const QSignalBlocker block(m_tabs[Right]);
+        addTab(Right, m_active ? m_active->currentPath() : QDir::homePath(), false);
+    }
+    m_tabs[Right]->setVisible(on);
+    if (on)
+        m_paneSplitter->setSizes({1, 1});
+    for (Side side : {Left, Right})
+        for (int i = 0; i < m_tabs[side]->count(); ++i)
+            paneAt(side, i)->setTabSwitchesPane(on);
+    if (!on && sideOf(m_active) == Right)
+        setActivePane(paneAt(Left, m_tabs[Left]->currentIndex()));
+    else if (m_active)
+        setActivePane(m_active);
+    updateActions();
+}
+
+void MainWindow::setActivePane(FilePane *pane)
+{
+    if (!pane)
+        return;
+    if (m_active && m_active != pane)
+        m_active->setActiveIndicator(false);
+    m_active = pane;
+    // In split view, a thin highlight line marks which side commands act on.
+    for (Side side : {Left, Right})
+        for (int i = 0; i < m_tabs[side]->count(); ++i)
+            paneAt(side, i)->setActiveIndicator(m_split && paneAt(side, i) == pane);
+    syncToActivePane();
+}
+
+void MainWindow::updateTabTitle(FilePane *pane)
+{
+    const Side side = sideOf(pane);
+    const int index = m_tabs[side]->indexOf(pane);
+    if (index < 0)
+        return;
+    m_tabs[side]->setTabText(index, folderTitle(pane->currentPath()));
+    m_tabs[side]->setTabToolTip(index, QDir::toNativeSeparators(pane->currentPath()));
+}
+
+void MainWindow::syncToActivePane()
+{
+    if (!m_active)
+        return;
+    const QString path = m_active->currentPath();
+    m_pathBar->setPath(path);
+    m_places->setCurrentPath(path);
 
     const QModelIndex treeIdx = m_dirModel->index(path);
     m_tree->setCurrentIndex(treeIdx);
     m_tree->expand(treeIdx);
     m_tree->scrollTo(treeIdx);
 
-    m_pathBar->setPath(path);
-    if (!m_filterEdit->text().isEmpty())
-        m_filterEdit->clear();
-    const QString name = QDir(path).dirName();
-    setWindowTitle(tr("%1 — File Manager").arg(name.isEmpty() ? QDir::toNativeSeparators(path) : name));
+    {
+        const QSignalBlocker block(m_filterEdit);
+        m_filterEdit->setText(m_active->nameFilter());
+    }
+    switch (m_active->viewMode()) {
+    case FilePane::ViewMode::Details: m_detailsAct->setChecked(true); break;
+    case FilePane::ViewMode::List: m_listAct->setChecked(true); break;
+    case FilePane::ViewMode::Icons: m_iconsAct->setChecked(true); break;
+    }
+    setWindowTitle(tr("%1 — File Manager").arg(folderTitle(path)));
     updateActions();
     updateStatus();
+    updatePreview();
 }
 
-void MainWindow::activateIndex(const QModelIndex &index)
+void MainWindow::setViewMode(FilePane::ViewMode mode)
 {
-    const QString path = m_fileModel->filePath(index);
-    if (QFileInfo(path).isDir())
-        m_nav->navigateTo(path);
-    else
-        QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+    if (m_active)
+        m_active->setViewMode(mode);
 }
 
-void MainWindow::openSelection()
-{
-    const QStringList paths = selectedPaths();
-    if (paths.size() == 1 && QFileInfo(paths.first()).isDir()) {
-        m_nav->navigateTo(paths.first());
-        return;
-    }
-    for (const QString &p : paths)
-        if (!QFileInfo(p).isDir())
-            QDesktopServices::openUrl(QUrl::fromLocalFile(p));
-}
-
-void MainWindow::setViewMode(ViewMode mode)
-{
-    QAbstractItemView *old = currentView();
-    const QModelIndexList selection = old->selectionModel()->selectedIndexes();
-    m_viewMode = mode;
-    switch (mode) {
-    case ViewMode::Details:
-        m_viewStack->setCurrentWidget(m_detailsView);
-        m_detailsAct->setChecked(true);
-        break;
-    case ViewMode::List:
-        m_listView->setViewMode(QListView::ListMode);
-        m_listView->setFlow(QListView::TopToBottom);
-        m_listView->setIconSize(QSize(16, 16));
-        m_listView->setGridSize(QSize());
-        m_viewStack->setCurrentWidget(m_listView);
-        m_listAct->setChecked(true);
-        break;
-    case ViewMode::Icons:
-        m_listView->setViewMode(QListView::IconMode);
-        m_listView->setFlow(QListView::LeftToRight);
-        m_listView->setIconSize(QSize(48, 48));
-        m_listView->setGridSize(QSize(96, 84));
-        m_listView->setWordWrap(true);
-        m_viewStack->setCurrentWidget(m_listView);
-        m_iconsAct->setChecked(true);
-        break;
-    }
-    QAbstractItemView *now = currentView();
-    if (now != old) {
-        now->clearSelection();
-        for (const QModelIndex &idx : selection)
-            if (idx.column() == 0)
-                now->selectionModel()->select(idx, QItemSelectionModel::Select | QItemSelectionModel::Rows);
-    }
-    updateActions();
-}
-
-void MainWindow::applyFilter(const QString &text)
-{
-    if (text.isEmpty())
-        m_fileModel->setNameFilters({});
-    else if (text.contains(QLatin1Char('*')) || text.contains(QLatin1Char('?')))
-        m_fileModel->setNameFilters({text});
-    else
-        m_fileModel->setNameFilters({QStringLiteral("*%1*").arg(text)});
-}
-
-// ------------------------------------------------------------ selection ----
-
-QAbstractItemView *MainWindow::currentView() const
-{
-    return m_viewMode == ViewMode::Details ? static_cast<QAbstractItemView *>(m_detailsView)
-                                           : static_cast<QAbstractItemView *>(m_listView);
-}
-
-QStringList MainWindow::selectedPaths() const
-{
-    QStringList paths;
-    const QModelIndexList rows = currentView()->selectionModel()->selectedIndexes();
-    for (const QModelIndex &idx : rows)
-        if (idx.column() == 0)
-            paths << m_fileModel->filePath(idx);
-    return paths;
-}
-
-void MainWindow::selectPath(const QString &path, int attempt)
-{
-    // The model fills in asynchronously; retry briefly until the row exists.
-    const QModelIndex idx = m_fileModel->index(path);
-    if (idx.isValid()) {
-        QAbstractItemView *v = currentView();
-        v->setCurrentIndex(idx);
-        v->scrollTo(idx);
-        v->setFocus();
-    } else if (attempt < 20) {
-        QTimer::singleShot(50, this, [this, path, attempt] { selectPath(path, attempt + 1); });
-    }
-}
+// ------------------------------------------------------- status & UI ----
 
 void MainWindow::updateActions()
 {
-    if (!m_undoAct || !m_pasteAct)
+    if (!m_active || !m_undoAct)
         return;
-    m_backAct->setEnabled(m_nav->canGoBack());
-    m_forwardAct->setEnabled(m_nav->canGoForward());
-    m_upAct->setEnabled(m_nav->canGoUp());
+    NavigationController *nav = m_active->navigation();
+    m_backAct->setEnabled(nav->canGoBack());
+    m_forwardAct->setEnabled(nav->canGoForward());
+    m_upAct->setEnabled(nav->canGoUp());
 
-    const int n = int(selectedPaths().size());
+    const QStringList sel = m_active->selectedPaths();
+    const int n = int(sel.size());
     m_openAct->setEnabled(n > 0);
+    m_openNewTabAct->setEnabled(n == 1 && QFileInfo(sel.first()).isDir());
     m_copyAct->setEnabled(n > 0);
     m_cutAct->setEnabled(n > 0);
     m_renameAct->setEnabled(n == 1);
     m_trashAct->setEnabled(n > 0);
     m_deleteAct->setEnabled(n > 0);
-    m_propertiesAct->setEnabled(true);
+    m_copyToOtherAct->setEnabled(m_split && n > 0);
+    m_moveToOtherAct->setEnabled(m_split && n > 0);
+    m_switchPaneAct->setEnabled(m_split);
 
     const QMimeData *mime = QApplication::clipboard()->mimeData();
     m_pasteAct->setEnabled(mime && mime->hasUrls());
 
     m_undoAct->setEnabled(m_ops->canUndo());
     m_undoAct->setText(m_ops->canUndo() ? tr("Undo %1").arg(m_ops->undoLabel()) : tr("Undo"));
+
+    const bool bookmarked = m_bookmarks->contains(m_active->currentPath());
+    m_bookmarkAct->setText(bookmarked ? tr("Remove Bookmark") : tr("Bookmark This Folder"));
+    m_closeTabAct->setEnabled(m_tabs[sideOf(m_active)]->count() > 1 || sideOf(m_active) == Right);
 }
 
 void MainWindow::updateStatus()
 {
-    if (!m_statusItems || !m_statusSpace)
-        return; // models can emit while the window is still being built
-    const QModelIndex root = currentView()->rootIndex();
-    const int count = m_fileModel->rowCount(root);
-    const QStringList sel = selectedPaths();
-    QString text = tr("%n item(s)", nullptr, count);
+    if (!m_active || !m_statusItems)
+        return;
+    const QStringList sel = m_active->selectedPaths();
+    QString text = tr("%n item(s)", nullptr, m_active->itemCount());
     if (!sel.isEmpty()) {
         qint64 bytes = 0;
         for (const QString &p : sel) {
@@ -537,17 +736,104 @@ void MainWindow::updateStatus()
     }
     m_statusItems->setText(text);
 
-    const QStorageInfo storage(m_nav->currentPath());
+    const QStorageInfo storage(m_active->currentPath());
     if (storage.isValid())
         m_statusSpace->setText(tr("%1 free of %2")
                                    .arg(formatBytes(storage.bytesAvailable()), formatBytes(storage.bytesTotal())));
 }
 
+void MainWindow::updatePreview()
+{
+    if (m_active && m_preview)
+        m_preview->showItems(m_active->selectedPaths(), m_active->currentPath());
+}
+
+void MainWindow::showContextMenu(const QPoint &globalPos)
+{
+    updateActions();
+    QMenu menu(this);
+    if (!m_active->selectedPaths().isEmpty()) {
+        menu.addAction(m_openAct);
+        if (m_openNewTabAct->isEnabled())
+            menu.addAction(m_openNewTabAct);
+        menu.addSeparator();
+        menu.addAction(m_cutAct);
+        menu.addAction(m_copyAct);
+        menu.addAction(m_pasteAct);
+        if (m_split) {
+            menu.addAction(m_copyToOtherAct);
+            menu.addAction(m_moveToOtherAct);
+        }
+        menu.addSeparator();
+        menu.addAction(m_renameAct);
+        menu.addAction(m_trashAct);
+        menu.addAction(m_deleteAct);
+    } else {
+        menu.addAction(m_newFolderAct);
+        menu.addAction(m_newFileAct);
+        menu.addAction(m_pasteAct);
+        menu.addAction(m_undoAct);
+        menu.addSeparator();
+        menu.addAction(m_bookmarkAct);
+    }
+    menu.addSeparator();
+    menu.addAction(m_propertiesAct);
+    menu.exec(globalPos);
+}
+
 // ------------------------------------------------------- file commands ----
+
+void MainWindow::openSelection()
+{
+    const QStringList paths = m_active->selectedPaths();
+    if (paths.size() == 1 && QFileInfo(paths.first()).isDir()) {
+        m_active->navigation()->navigateTo(paths.first());
+        return;
+    }
+    for (const QString &p : paths)
+        if (!QFileInfo(p).isDir())
+            QDesktopServices::openUrl(QUrl::fromLocalFile(p));
+}
+
+void MainWindow::openSelectionInNewTab()
+{
+    for (const QString &p : m_active->selectedPaths())
+        if (QFileInfo(p).isDir())
+            addTab(sideOf(m_active), p, false);
+}
+
+void MainWindow::copyOrMoveToOtherPane(bool move)
+{
+    if (!m_split)
+        return;
+    const Side other = sideOf(m_active) == Left ? Right : Left;
+    FilePane *target = paneAt(other, m_tabs[other]->currentIndex());
+    const QStringList paths = m_active->selectedPaths();
+    if (!target || paths.isEmpty())
+        return;
+    if (move)
+        m_ops->move(paths, target->currentPath());
+    else
+        m_ops->copy(paths, target->currentPath());
+}
+
+void MainWindow::toggleBookmark()
+{
+    const QString path = m_active->currentPath();
+    if (m_bookmarks->contains(path)) {
+        m_bookmarks->remove(path);
+        statusBar()->showMessage(tr("Bookmark removed"), 3000);
+    } else if (m_bookmarks->add(path)) {
+        statusBar()->showMessage(tr("Bookmarked \"%1\"").arg(folderTitle(path)), 3000);
+    }
+    QSettings s;
+    m_bookmarks->save(s);
+    updateActions();
+}
 
 void MainWindow::copySelection(bool cut)
 {
-    const QStringList paths = selectedPaths();
+    const QStringList paths = m_active->selectedPaths();
     if (paths.isEmpty())
         return;
     auto *mime = new QMimeData;
@@ -591,7 +877,7 @@ void MainWindow::paste()
     if (mime->data(QStringLiteral("x-special/gnome-copied-files")).startsWith("cut"))
         cut = true;
 
-    const QString dest = m_nav->currentPath();
+    const QString dest = m_active->currentPath();
     if (cut) {
         m_ops->move(sources, dest);
         QApplication::clipboard()->clear();
@@ -602,7 +888,7 @@ void MainWindow::paste()
 
 void MainWindow::renameSelection()
 {
-    const QStringList paths = selectedPaths();
+    const QStringList paths = m_active->selectedPaths();
     if (paths.size() != 1)
         return;
     const QFileInfo fi(paths.first());
@@ -615,19 +901,19 @@ void MainWindow::renameSelection()
     if (!m_ops->rename(fi.absoluteFilePath(), name, &error))
         QMessageBox::warning(this, tr("Rename failed"), error);
     else
-        selectPath(fi.dir().filePath(name));
+        m_active->selectPath(fi.dir().filePath(name));
 }
 
 void MainWindow::trashSelection()
 {
-    const QStringList paths = selectedPaths();
+    const QStringList paths = m_active->selectedPaths();
     if (!paths.isEmpty())
         m_ops->moveToTrash(paths);
 }
 
 void MainWindow::deleteSelectionPermanently()
 {
-    const QStringList paths = selectedPaths();
+    const QStringList paths = m_active->selectedPaths();
     if (paths.isEmpty())
         return;
     const QString what = paths.size() == 1 ? QStringLiteral("\"%1\"").arg(QFileInfo(paths.first()).fileName())
@@ -643,137 +929,27 @@ void MainWindow::deleteSelectionPermanently()
 void MainWindow::newFolder()
 {
     QString created, error;
-    if (!m_ops->createFolder(m_nav->currentPath(), tr("New Folder"), &created, &error)) {
+    if (!m_ops->createFolder(m_active->currentPath(), tr("New Folder"), &created, &error)) {
         QMessageBox::warning(this, tr("New Folder"), error);
         return;
     }
-    selectPath(created);
+    m_active->selectPath(created);
 }
 
 void MainWindow::newFile()
 {
     QString created, error;
-    if (!m_ops->createFile(m_nav->currentPath(), tr("New File.txt"), &created, &error)) {
+    if (!m_ops->createFile(m_active->currentPath(), tr("New File.txt"), &created, &error)) {
         QMessageBox::warning(this, tr("New File"), error);
         return;
     }
-    selectPath(created);
+    m_active->selectPath(created);
 }
 
 void MainWindow::showProperties()
 {
-    QStringList paths = selectedPaths();
+    QStringList paths = m_active->selectedPaths();
     if (paths.isEmpty())
-        paths << m_nav->currentPath();
+        paths << m_active->currentPath();
     (new PropertiesDialog(paths, this))->show();
-}
-
-void MainWindow::undo()
-{
-    if (m_ops->canUndo())
-        m_ops->undo();
-}
-
-void MainWindow::showContextMenu(const QPoint &pos)
-{
-    QAbstractItemView *view = currentView();
-    const QModelIndex idx = view->indexAt(pos);
-    if (idx.isValid() && !view->selectionModel()->isSelected(idx))
-        view->setCurrentIndex(idx);
-    else if (!idx.isValid())
-        view->clearSelection();
-    updateActions();
-
-    QMenu menu(this);
-    if (!selectedPaths().isEmpty()) {
-        menu.addAction(m_openAct);
-        menu.addSeparator();
-        menu.addAction(m_cutAct);
-        menu.addAction(m_copyAct);
-        menu.addAction(m_pasteAct);
-        menu.addSeparator();
-        menu.addAction(m_renameAct);
-        menu.addAction(m_trashAct);
-        menu.addAction(m_deleteAct);
-    } else {
-        menu.addAction(m_newFolderAct);
-        menu.addAction(m_newFileAct);
-        menu.addAction(m_pasteAct);
-        menu.addAction(m_undoAct);
-    }
-    menu.addSeparator();
-    menu.addAction(m_propertiesAct);
-    menu.exec(view->viewport()->mapToGlobal(pos));
-}
-
-// --------------------------------------------------------- drag & drop ----
-
-bool MainWindow::eventFilter(QObject *watched, QEvent *event)
-{
-    QAbstractItemView *view = nullptr;
-    if (watched == m_detailsView->viewport())
-        view = m_detailsView;
-    else if (watched == m_listView->viewport())
-        view = m_listView;
-    else if (watched == m_tree->viewport())
-        view = m_tree;
-
-    if (view) {
-        switch (event->type()) {
-        case QEvent::DragEnter:
-        case QEvent::DragMove: {
-            auto *e = static_cast<QDropEvent *>(event);
-            if (e->mimeData()->hasUrls()) {
-                e->acceptProposedAction();
-                return true;
-            }
-            break;
-        }
-        case QEvent::Drop:
-            handleDrop(view, static_cast<QDropEvent *>(event));
-            return true;
-        default:
-            break;
-        }
-    }
-    return QMainWindow::eventFilter(watched, event);
-}
-
-void MainWindow::handleDrop(QAbstractItemView *view, QDropEvent *event)
-{
-    QString dest;
-    const QModelIndex idx = view->indexAt(event->position().toPoint());
-    auto *model = static_cast<QFileSystemModel *>(view->model());
-    if (idx.isValid() && model->isDir(idx))
-        dest = model->filePath(idx);
-    else if (view == m_tree)
-        return;
-    else
-        dest = m_nav->currentPath();
-
-    QStringList sources;
-    for (const QUrl &url : event->mimeData()->urls())
-        if (url.isLocalFile() && QFileInfo(url.toLocalFile()).absolutePath() != dest)
-            sources << url.toLocalFile();
-    if (sources.isEmpty())
-        return;
-
-    // Ctrl = copy, Shift = move, otherwise move within a volume, copy across.
-    const Qt::KeyboardModifiers mods = event->modifiers();
-    bool isMove;
-    if (mods & Qt::ControlModifier)
-        isMove = false;
-    else if (mods & Qt::ShiftModifier)
-        isMove = true;
-    else
-        isMove = QStorageInfo(sources.first()).rootPath() == QStorageInfo(dest).rootPath();
-
-    if (isMove)
-        m_ops->move(sources, dest);
-    else
-        m_ops->copy(sources, dest);
-
-    // Report Copy back to the drag source so a view never deletes rows itself.
-    event->setDropAction(Qt::CopyAction);
-    event->accept();
 }

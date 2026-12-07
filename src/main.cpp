@@ -2,7 +2,6 @@
 
 #include <QApplication>
 #include <QCommandLineParser>
-#include <QDir>
 
 int main(int argc, char *argv[])
 {
@@ -18,7 +17,8 @@ int main(int argc, char *argv[])
     parser.addPositionalArgument(QStringLiteral("path"), QStringLiteral("Folder to open"));
     parser.process(app);
 
-    const QString start = parser.positionalArguments().value(0, QDir::homePath());
+    // Empty = restore the previous session (tabs, split view).
+    const QString start = parser.positionalArguments().value(0);
     MainWindow window(start);
     window.show();
     return app.exec();

@@ -1,24 +1,26 @@
 #pragma once
 
+#include "filepane.h"
+
 #include <QMainWindow>
 
 namespace fm {
+class BookmarkStore;
 class FileOpsService;
-class NavigationController;
 }
 class OperationQueueWidget;
 class PathBar;
-class QAbstractItemView;
+class PlacesPanel;
+class PreviewPane;
 class QAction;
 class QActionGroup;
 class QDockWidget;
 class QFileSystemModel;
 class QLabel;
 class QLineEdit;
-class QListView;
 class QMenu;
-class QModelIndex;
-class QStackedWidget;
+class QSplitter;
+class QTabWidget;
 class QTreeView;
 
 class MainWindow : public QMainWindow
@@ -29,26 +31,37 @@ public:
     ~MainWindow() override;
 
 protected:
-    bool eventFilter(QObject *watched, QEvent *event) override;
     void closeEvent(QCloseEvent *event) override;
 
 private:
-    enum class ViewMode { Details, List, Icons };
+    enum Side { Left = 0, Right = 1 };
 
-    void createModels();
-    void createViews();
+    void createSidebar();
+    void createPanes();
     void createActions();
     void createMenusAndToolbar();
-    void restoreSettings();
+    void restoreSession(const QString &startPath);
+    void saveSession();
 
-    void onPathChanged(const QString &path);
-    void activateIndex(const QModelIndex &index);
-    void setViewMode(ViewMode mode);
-    void showContextMenu(const QPoint &pos);
+    // Tabs and panes
+    FilePane *addTab(Side side, const QString &path, bool makeCurrent = true);
+    void closeTab(Side side, int index);
+    void cycleTab(int delta);
+    void setSplit(bool on);
+    void setActivePane(FilePane *pane);
+    FilePane *activePane() const { return m_active; }
+    FilePane *paneAt(Side side, int index) const;
+    Side sideOf(FilePane *pane) const;
+    void updateTabTitle(FilePane *pane);
+
+    // Reactions to the active pane
+    void syncToActivePane();
     void updateActions();
     void updateStatus();
-    void applyFilter(const QString &text);
+    void updatePreview();
+    void showContextMenu(const QPoint &globalPos);
 
+    // Commands
     void copySelection(bool cut);
     void paste();
     void renameSelection();
@@ -58,37 +71,40 @@ private:
     void newFile();
     void showProperties();
     void openSelection();
-    void undo();
+    void openSelectionInNewTab();
+    void copyOrMoveToOtherPane(bool move);
+    void toggleBookmark();
+    void setViewMode(FilePane::ViewMode mode);
 
-    QAbstractItemView *currentView() const;
-    QStringList selectedPaths() const;
-    void selectPath(const QString &path, int attempt = 0);
-    void handleDrop(QAbstractItemView *view, class QDropEvent *event);
-
-    fm::NavigationController *m_nav = nullptr;
     fm::FileOpsService *m_ops = nullptr;
+    fm::BookmarkStore *m_bookmarks = nullptr;
 
-    QFileSystemModel *m_dirModel = nullptr;  // folder tree
-    QFileSystemModel *m_fileModel = nullptr; // folder contents
-
+    QFileSystemModel *m_dirModel = nullptr;
     QTreeView *m_tree = nullptr;
-    QTreeView *m_detailsView = nullptr;
-    QListView *m_listView = nullptr;
-    QStackedWidget *m_viewStack = nullptr;
+    PlacesPanel *m_places = nullptr;
+
+    QSplitter *m_paneSplitter = nullptr;
+    QTabWidget *m_tabs[2] = {nullptr, nullptr};
+    FilePane *m_active = nullptr;
+    bool m_split = false;
+
     PathBar *m_pathBar = nullptr;
     QLineEdit *m_filterEdit = nullptr;
     QDockWidget *m_queueDock = nullptr;
+    QDockWidget *m_previewDock = nullptr;
+    PreviewPane *m_preview = nullptr;
     OperationQueueWidget *m_queueWidget = nullptr;
     QLabel *m_statusItems = nullptr;
     QLabel *m_statusSpace = nullptr;
     QMenu *m_recentMenu = nullptr;
-    ViewMode m_viewMode = ViewMode::Details;
+    QMenu *m_bookmarksMenu = nullptr;
 
     QAction *m_backAct = nullptr;
     QAction *m_forwardAct = nullptr;
     QAction *m_upAct = nullptr;
     QAction *m_homeAct = nullptr;
     QAction *m_openAct = nullptr;
+    QAction *m_openNewTabAct = nullptr;
     QAction *m_copyAct = nullptr;
     QAction *m_cutAct = nullptr;
     QAction *m_pasteAct = nullptr;
@@ -105,4 +121,14 @@ private:
     QAction *m_iconsAct = nullptr;
     QAction *m_editPathAct = nullptr;
     QAction *m_filterAct = nullptr;
+    QAction *m_newTabAct = nullptr;
+    QAction *m_closeTabAct = nullptr;
+    QAction *m_nextTabAct = nullptr;
+    QAction *m_prevTabAct = nullptr;
+    QAction *m_splitAct = nullptr;
+    QAction *m_switchPaneAct = nullptr;
+    QAction *m_copyToOtherAct = nullptr;
+    QAction *m_moveToOtherAct = nullptr;
+    QAction *m_bookmarkAct = nullptr;
+    QAction *m_themeActs[3] = {nullptr, nullptr, nullptr};
 };

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(QtFileManager VERSION 0.2.0 LANGUAGES CXX)
+project(QtFileManager VERSION 0.3.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -20,6 +20,10 @@ endif()
 add_library(fmcore STATIC
     src/core/navigationcontroller.h
     src/core/navigationcontroller.cpp
+    src/core/bookmarkstore.h
+    src/core/bookmarkstore.cpp
+    src/core/preview/textpreview.h
+    src/core/preview/textpreview.cpp
     src/core/platform/trash.h
     src/core/platform/trash.cpp
     src/core/services/fileoperation.h
@@ -34,6 +38,16 @@ add_executable(qfilemanager
     src/main.cpp
     src/ui/mainwindow.h
     src/ui/mainwindow.cpp
+    src/ui/filepane.h
+    src/ui/filepane.cpp
+    src/ui/placespanel.h
+    src/ui/placespanel.cpp
+    src/ui/previewpane.h
+    src/ui/previewpane.cpp
+    src/ui/codehighlighter.h
+    src/ui/codehighlighter.cpp
+    src/ui/thememanager.h
+    src/ui/thememanager.cpp
     src/ui/pathbar.h
     src/ui/pathbar.cpp
     src/ui/operationqueuewidget.h

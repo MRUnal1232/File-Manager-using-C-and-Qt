@@ -8,8 +8,8 @@ A fast, cross-platform desktop file manager written in C++17 with Qt 6 Widgets.
 |---|---|---|
 | 1. Setup & UI skeleton | CMake project, main window, folder tree, details/list/icon views, back/forward/up/home, breadcrumb path bar | Done |
 | 2. Core file operations | Threaded operation queue: copy, move, Trash, permanent delete; pause/resume/cancel; progress, speed and ETA; undo | Done |
-| 3. Usability | Tabs, split view, bookmarks, preview pane, themes | Next |
-| 4. Advanced features | Indexed search, duplicate finder, disk-usage visualiser | Planned |
+| 3. Usability | Tabs, split view, bookmarks & Places sidebar, preview pane, light/dark themes | Done |
+| 4. Advanced features | Indexed search, duplicate finder, disk-usage visualiser | Next |
 | 5. Organiser & polish | Rule engine, batch rename | Planned |
 
 ## Features so far
@@ -25,6 +25,16 @@ A fast, cross-platform desktop file manager written in C++17 with Qt 6 Widgets.
   pause/cancel react instantly, bytes / speed / time remaining, per-item errors that don't abort the job,
   conflict policies (auto-rename `name (1).ext`, overwrite, skip), partial files removed on cancel
 - **Undo** (Ctrl+Z) for copy, move, Trash, rename and new folder/file — up to 50 steps
+- **Tabs**: Ctrl+T new, Ctrl+W close, Ctrl+Tab / Ctrl+Shift+Tab switch, middle-click a folder to open it
+  in a background tab; tabs and split state are restored on the next start
+- **Split view** (F3): two independent panes, each with its own tabs; Tab switches side,
+  F5 copies and F6 moves the selection to the other pane
+- **Places sidebar**: Home and standard folders, bookmarks (Ctrl+D, rename/reorder/remove from the
+  right-click menu) and drives (refreshed when USB drives come and go)
+- **Preview pane** (Alt+P): images scaled to fit, text and source code with syntax highlighting
+  (C/C++, Python, JS/TS, Java, C#, Rust, Go, shell, CMake, JSON, XML/HTML, CSS, SQL, Markdown),
+  file details for everything else; loaded on a worker thread
+- **Themes**: View → Theme → System / Light / Dark
 
 ## Architecture
 
@@ -32,11 +42,18 @@ A fast, cross-platform desktop file manager written in C++17 with Qt 6 Widgets.
 src/
   core/                       QtCore only, unit-tested headless
     navigationcontroller.*    Controller: current folder, history stacks, recent locations
+    bookmarkstore.*           Bookmarked folders, persisted in QSettings
+    preview/textpreview.*     Text detection, encoding and truncation for the preview pane
     services/fileoperation.*  Operation/undo data types
     services/fileopsservice.* Service: threaded queue, pause/resume/cancel, undo log
     platform/trash.*          Platform layer: Trash / Recycle Bin, restore
   ui/                         Qt Widgets
-    mainwindow.*              Views, actions, menus, drag and drop
+    mainwindow.*              Tabs, split view, actions, menus, session restore
+    filepane.*                One tab: its own history, model, view mode, filter, drag and drop
+    placespanel.*             Sidebar: places, bookmarks, drives
+    previewpane.*             Image / text / info preview (async)
+    codehighlighter.*         Regex syntax highlighter for the preview
+    thememanager.*            System / light / dark themes
     pathbar.*                 Breadcrumb / editable path bar
     operationqueuewidget.*    Progress rows with pause/resume/cancel
     propertiesdialog.*        Item properties
