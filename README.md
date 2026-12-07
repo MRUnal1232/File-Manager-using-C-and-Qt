@@ -11,8 +11,11 @@ A fast, cross-platform desktop file manager written in C++17 with Qt 6 Widgets.
 | 3. Usability | Tabs, split view, bookmarks & Places sidebar, preview pane, light/dark themes | Done |
 | 4. Advanced features | Indexed search, duplicate finder, disk-usage visualiser | Done |
 | 5. Organiser & polish | Rule-based auto-organiser with dry run and scheduler, batch rename | Done |
+| 6. Performance & release | Benchmarks, Windows installer and portable zip, Linux AppImage, user manual | Done |
 
-## Features so far
+Documentation: [User manual](docs/user-manual.md) · [Benchmarks](docs/benchmarks.md) · [Packaging](docs/packaging.md)
+
+## Features
 
 - Folder tree + details / list / icon views (Ctrl+1/2/3), sortable columns, lazy loading via `QFileSystemModel`
 - Breadcrumb path bar (click to type a path, Ctrl+L), back/forward/up/home (Alt+←/→/↑/Home), recent locations
@@ -38,7 +41,7 @@ A fast, cross-platform desktop file manager written in C++17 with Qt 6 Widgets.
 - **Indexed search** (Ctrl+Shift+F): SQLite index of chosen folders (Search → Index), kept current by
   `QFileSystemWatcher` and by the app's own file operations. Query filters:
   `report size:>100MB type:pdf modified:7d`, `size:1MB..2GB`, `type:image|video|audio|document|archive|code|folder`,
-  `ext:cpp,h`, `modified:>2026-01-31`, `in:C:/Projects`, `"exact phrase"`. 10,100 files index in ~0.15 s; queries take ~1 ms
+  `ext:cpp,h`, `modified:>2026-01-31`, `in:C:/Projects`, `"exact phrase"`. 100,000 files index in ~1.5 s; queries take under 50 ms
 - **Duplicate finder** (Tools menu): groups by size, then SHA-256 of the first 64 KiB, then a full SHA-256;
   hard links aren't counted twice. Auto-selects all but the newest copy; move to Trash (undoable) or replace with hard links
 - **Disk usage** (Ctrl+Shift+U): squarified treemap of the current folder, two levels deep; click to zoom, right-click to open
@@ -88,6 +91,9 @@ src/
     operationqueuewidget.*    Progress rows with pause/resume/cancel
     propertiesdialog.*        Item properties
 tests/                        QtTest unit tests
+benchmarks/qfm_bench.cpp      Performance benchmarks (docs/benchmarks.md)
+packaging/                    Icons, Windows installer, Linux AppImage (docs/packaging.md)
+docs/                         User manual, benchmarks, packaging
 ```
 
 Heavy work runs on a dedicated `QThreadPool`; progress reaches the UI through queued signals.
@@ -118,4 +124,12 @@ ctest --test-dir build --output-on-failure
 ./build/qfilemanager
 ```
 
-To make a self-contained Windows folder: `windeployqt build\Release\qfilemanager.exe`.
+**Performance benchmarks:** build in Release and run `qfm_bench --markdown` (see [docs/benchmarks.md](docs/benchmarks.md)).
+
+## Packaging
+
+- **Windows** installer and portable zip: `powershell -ExecutionPolicy Bypass -File packaging\windows\build-release.ps1`
+  (uses windeployqt; the installer needs [Inno Setup 6](https://jrsoftware.org/isinfo.php))
+- **Linux** AppImage: `packaging/linux/build-appimage.sh` (uses linuxdeploy)
+
+Details in [docs/packaging.md](docs/packaging.md).

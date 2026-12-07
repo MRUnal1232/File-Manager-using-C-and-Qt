@@ -2,6 +2,7 @@
 
 #include <QApplication>
 #include <QCommandLineParser>
+#include <QIcon>
 
 int main(int argc, char *argv[])
 {
@@ -9,6 +10,9 @@ int main(int argc, char *argv[])
     QApplication::setApplicationName(QStringLiteral("QtFileManager"));
     QApplication::setOrganizationName(QStringLiteral("QtFileManager"));
     QApplication::setApplicationVersion(QStringLiteral(PROJECT_VERSION_STRING));
+    QApplication::setApplicationDisplayName(QStringLiteral("Qt File Manager"));
+    QApplication::setWindowIcon(QIcon(QStringLiteral(":/icons/qfilemanager.png")));
+    QGuiApplication::setDesktopFileName(QStringLiteral("qfilemanager")); // matches the .desktop file
 
     QCommandLineParser parser;
     parser.setApplicationDescription(QStringLiteral("Fast cross-platform file manager"));

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Qt File Manager
+GenericName=File Manager
+Comment=Browse, search and organise your files
+Exec=qfilemanager %U
+Icon=qfilemanager
+Terminal=false
+Categories=Qt;System;FileTools;FileManager;
+MimeType=inode/directory;
+Keywords=files;folders;explorer;search;duplicates;
+StartupWMClass=qfilemanager
