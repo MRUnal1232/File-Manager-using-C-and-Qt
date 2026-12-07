@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(QtFileManager VERSION 0.4.0 LANGUAGES CXX)
+project(QtFileManager VERSION 0.5.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -34,6 +34,12 @@ add_library(fmcore STATIC
     src/core/duplicates/duplicatefinder.cpp
     src/core/diskusage/diskanalyzer.h
     src/core/diskusage/diskanalyzer.cpp
+    src/core/rename/batchrename.h
+    src/core/rename/batchrename.cpp
+    src/core/organizer/rule.h
+    src/core/organizer/rule.cpp
+    src/core/organizer/organizerservice.h
+    src/core/organizer/organizerservice.cpp
     src/core/platform/trash.h
     src/core/platform/trash.cpp
     src/core/services/fileoperation.h
@@ -68,6 +74,10 @@ add_executable(qfilemanager
     src/ui/treemapwidget.cpp
     src/ui/conflictprompt.h
     src/ui/conflictprompt.cpp
+    src/ui/batchrenamedialog.h
+    src/ui/batchrenamedialog.cpp
+    src/ui/organizerdialog.h
+    src/ui/organizerdialog.cpp
     src/ui/pathbar.h
     src/ui/pathbar.cpp
     src/ui/operationqueuewidget.h

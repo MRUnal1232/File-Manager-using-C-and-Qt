@@ -1,5 +1,9 @@
 #include "mainwindow.h"
 
+#include <algorithm>
+
+
+#include "batchrenamedialog.h"
 #include "bookmarkstore.h"
 #include "conflictprompt.h"
 #include "diskusagedialog.h"
@@ -7,6 +11,8 @@
 #include "search/searchservice.h"
 #include "searchpanel.h"
 #include "navigationcontroller.h"
+#include "organizer/organizerservice.h"
+#include "organizerdialog.h"
 #include "operationqueuewidget.h"
 #include "pathbar.h"
 #include "placespanel.h"
@@ -61,6 +67,7 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
     , m_ops(new FileOpsService(this))
     , m_bookmarks(new BookmarkStore(this))
     , m_search(new search::SearchService(search::SearchService::defaultDatabasePath(), this))
+    , m_organizer(new organizer::OrganizerService(m_ops, organizer::OrganizerService::defaultRulesPath(), this))
 {
     setWindowTitle(tr("File Manager"));
     resize(1280, 760);
@@ -90,6 +97,10 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
         }
     });
     connect(QApplication::clipboard(), &QClipboard::dataChanged, this, &MainWindow::updateActions);
+    connect(m_organizer, &organizer::OrganizerService::runFinished, this, [this](int n, bool automatic) {
+        if (n > 0 || !automatic)
+            statusBar()->showMessage(tr("Auto-organiser: %n file(s) queued", nullptr, n), 6000);
+    });
 
     restoreSession(startPath);
 }
@@ -300,6 +311,10 @@ void MainWindow::createActions()
     m_diskUsageAct = make(tr("Disk Usage…"), QStyle::SP_DriveHDIcon, QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_U),
                           &MainWindow::showDiskUsage);
 
+    m_batchRenameAct = make(tr("Batch Rename…"), none, QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_R),
+                            &MainWindow::showBatchRename);
+    m_organizerAct = make(tr("Auto-Organiser…"), none, {}, &MainWindow::showOrganizer);
+
     m_bookmarkAct = make(tr("Bookmark This Folder"), none, QKeySequence(Qt::CTRL | Qt::Key_D),
                          &MainWindow::toggleBookmark);
 
@@ -375,6 +390,7 @@ void MainWindow::createMenusAndToolbar()
     editMenu->addAction(m_moveToOtherAct);
     editMenu->addSeparator();
     editMenu->addAction(m_renameAct);
+    editMenu->addAction(m_batchRenameAct);
     editMenu->addAction(m_trashAct);
     editMenu->addAction(m_deleteAct);
     editMenu->addSeparator();
@@ -433,6 +449,9 @@ void MainWindow::createMenusAndToolbar()
     toolsMenu->addAction(m_searchAct);
     toolsMenu->addAction(m_duplicatesAct);
     toolsMenu->addAction(m_diskUsageAct);
+    toolsMenu->addSeparator();
+    toolsMenu->addAction(m_batchRenameAct);
+    toolsMenu->addAction(m_organizerAct);
     toolsMenu->addSeparator();
     toolsMenu->addAction(tr("Index This Folder for Search"), this, [this] {
         m_search->addRoot(m_active->currentPath());
@@ -741,7 +760,8 @@ void MainWindow::updateActions()
     m_openNewTabAct->setEnabled(n == 1 && QFileInfo(sel.first()).isDir());
     m_copyAct->setEnabled(n > 0);
     m_cutAct->setEnabled(n > 0);
-    m_renameAct->setEnabled(n == 1);
+    m_renameAct->setEnabled(n >= 1);
+    m_batchRenameAct->setEnabled(n >= 1);
     m_trashAct->setEnabled(n > 0);
     m_deleteAct->setEnabled(n > 0);
     m_copyToOtherAct->setEnabled(m_split && n > 0);
@@ -808,6 +828,8 @@ void MainWindow::showContextMenu(const QPoint &globalPos)
         }
         menu.addSeparator();
         menu.addAction(m_renameAct);
+        if (m_active->selectedPaths().size() > 1)
+            menu.addAction(m_batchRenameAct);
         menu.addAction(m_trashAct);
         menu.addAction(m_deleteAct);
     } else {
@@ -924,6 +946,10 @@ void MainWindow::paste()
 void MainWindow::renameSelection()
 {
     const QStringList paths = m_active->selectedPaths();
+    if (paths.size() > 1) {
+        showBatchRename(); // F2 on several items
+        return;
+    }
     if (paths.size() != 1)
         return;
     const QFileInfo fi(paths.first());
@@ -1042,5 +1068,27 @@ void MainWindow::showDiskUsage()
     auto *dialog = new DiskUsageDialog(m_active->currentPath(), this);
     connect(dialog, &DiskUsageDialog::openRequested, this, &MainWindow::openPath);
     connect(dialog, &DiskUsageDialog::revealRequested, this, &MainWindow::revealPath);
+    dialog->show();
+}
+
+// ----------------------------------------------------------- Phase 5 ----
+
+void MainWindow::showBatchRename()
+{
+    QStringList paths = m_active->selectedPaths();
+    if (paths.isEmpty())
+        return;
+    // Rename in the order shown in the view, so numbering follows the sort order.
+    std::sort(paths.begin(), paths.end(), [this](const QString &a, const QString &b) {
+        const QModelIndex ia = m_active->model()->index(a), ib = m_active->model()->index(b);
+        return ia.row() < ib.row();
+    });
+    BatchRenameDialog dialog(m_ops, paths, this);
+    dialog.exec();
+}
+
+void MainWindow::showOrganizer()
+{
+    auto *dialog = new OrganizerDialog(m_organizer, m_active->currentPath(), this);
     dialog->show();
 }

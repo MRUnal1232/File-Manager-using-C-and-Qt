@@ -6,6 +6,7 @@
 #include <QHash>
 #include <QList>
 #include <QObject>
+#include <QPair>
 #include <QThreadPool>
 
 #include <memory>
@@ -36,6 +37,10 @@ public:
     OperationId deletePermanently(const QStringList &paths); // not undoable
 
     bool rename(const QString &path, const QString &newName, QString *error = nullptr);
+    // Renames several items at once (each pair: current path, new file name).
+    // Uses temporary names first, so swaps like a<->b work. All-or-nothing:
+    // on failure, everything already renamed is put back. One undo step.
+    bool renameBatch(const QList<QPair<QString, QString>> &renames, QString *error = nullptr);
     bool createFolder(const QString &parentDir, const QString &name,
                       QString *createdPath = nullptr, QString *error = nullptr);
     bool createFile(const QString &parentDir, const QString &name,

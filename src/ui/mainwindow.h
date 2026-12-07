@@ -8,6 +8,7 @@ namespace fm {
 class BookmarkStore;
 class FileOpsService;
 namespace search { class SearchService; }
+namespace organizer { class OrganizerService; }
 }
 class OperationQueueWidget;
 class PathBar;
@@ -83,10 +84,13 @@ private:
     void showSearch();
     void showDuplicates();
     void showDiskUsage();
+    void showBatchRename();
+    void showOrganizer();
 
     fm::FileOpsService *m_ops = nullptr;
     fm::BookmarkStore *m_bookmarks = nullptr;
     fm::search::SearchService *m_search = nullptr;
+    fm::organizer::OrganizerService *m_organizer = nullptr;
     SearchPanel *m_searchPanel = nullptr;
     QDockWidget *m_searchDock = nullptr;
 
@@ -145,4 +149,6 @@ private:
     QAction *m_searchAct = nullptr;
     QAction *m_duplicatesAct = nullptr;
     QAction *m_diskUsageAct = nullptr;
+    QAction *m_batchRenameAct = nullptr;
+    QAction *m_organizerAct = nullptr;
 };

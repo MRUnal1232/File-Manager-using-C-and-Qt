@@ -2,6 +2,7 @@
 
 #include "platform/trash.h"
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QDirIterator>
 #include <QElapsedTimer>
@@ -628,6 +629,66 @@ bool FileOpsService::rename(const QString &path, const QString &newName, QString
     if (!QDir().rename(path, target))
         return fail(QStringLiteral("Could not rename"));
     pushUndo({QStringLiteral("Rename \"%1\"").arg(fi.fileName()), {{UndoStep::MoveBack, target, path}}});
+    return true;
+}
+
+bool FileOpsService::renameBatch(const QList<QPair<QString, QString>> &renames, QString *error)
+{
+    auto fail = [error](const QString &msg) {
+        if (error)
+            *error = msg;
+        return false;
+    };
+    struct Item
+    {
+        QString original;
+        QString temp;
+        QString final;
+    };
+    QList<Item> items;
+    for (const auto &[path, newName] : renames) {
+        const QFileInfo fi(path);
+        if (newName.isEmpty() || newName.contains(QLatin1Char('/')) || newName.contains(QLatin1Char('\\')))
+            return fail(QStringLiteral("Invalid name \"%1\"").arg(newName));
+        if (!exists(fi))
+            return fail(QStringLiteral("\"%1\" no longer exists").arg(fi.fileName()));
+        if (fi.fileName() == newName)
+            continue;
+        items.append({fi.absoluteFilePath(), QString(), fi.dir().filePath(newName)});
+    }
+    if (items.isEmpty())
+        return true;
+
+    // Phase 1: move everything out of the way under unique temporary names.
+    QList<UndoStep> steps;
+    auto rollback = [&] {
+        for (int i = int(steps.size()) - 1; i >= 0; --i)
+            QDir().rename(steps.at(i).from, steps.at(i).to);
+    };
+    int n = 0;
+    for (Item &item : items) {
+        const QFileInfo fi(item.original);
+        do {
+            item.temp = fi.dir().filePath(QStringLiteral(".fm-rename-%1-%2.tmp").arg(QCoreApplication::applicationPid()).arg(n++));
+        } while (exists(item.temp));
+        if (!QDir().rename(item.original, item.temp)) {
+            rollback();
+            return fail(QStringLiteral("Could not rename \"%1\"").arg(fi.fileName()));
+        }
+        steps.append({UndoStep::MoveBack, item.temp, item.original});
+    }
+    // Phase 2: temporary names to final names.
+    for (const Item &item : std::as_const(items)) {
+        if (exists(item.final) || !QDir().rename(item.temp, item.final)) {
+            rollback();
+            return fail(QStringLiteral("Could not rename to \"%1\"").arg(QFileInfo(item.final).fileName()));
+        }
+        steps.append({UndoStep::MoveBack, item.final, item.temp});
+    }
+    // Undo runs these in reverse: final -> temp for all, then temp -> original.
+    pushUndo({items.size() == 1 ? QStringLiteral("Rename \"%1\"").arg(QFileInfo(items.first().original).fileName())
+                                : QStringLiteral("Rename %1 items").arg(items.size()),
+              steps});
     return true;
 }
 

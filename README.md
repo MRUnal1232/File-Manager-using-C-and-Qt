@@ -10,7 +10,7 @@ A fast, cross-platform desktop file manager written in C++17 with Qt 6 Widgets.
 | 2. Core file operations | Threaded operation queue: copy, move, Trash, permanent delete; pause/resume/cancel; progress, speed and ETA; undo | Done |
 | 3. Usability | Tabs, split view, bookmarks & Places sidebar, preview pane, light/dark themes | Done |
 | 4. Advanced features | Indexed search, duplicate finder, disk-usage visualiser | Done |
-| 5. Organiser & polish | Rule engine, batch rename | Next |
+| 5. Organiser & polish | Rule-based auto-organiser with dry run and scheduler, batch rename | Done |
 
 ## Features so far
 
@@ -43,6 +43,14 @@ A fast, cross-platform desktop file manager written in C++17 with Qt 6 Widgets.
   hard links aren't counted twice. Auto-selects all but the newest copy; move to Trash (undoable) or replace with hard links
 - **Disk usage** (Ctrl+Shift+U): squarified treemap of the current folder, two levels deep; click to zoom, right-click to open
 - **Name conflicts**: paste, drag and drop, F5/F6 ask Replace / Skip / Keep both when names clash
+- **Batch rename** (Ctrl+Shift+R, or F2 with several items selected): find/replace (plain or regex with
+  `\1` groups), name templates `{name} {n} {n:3} {ext} {date} {parent}`, case changes, live preview
+  that flags clashes and invalid names; the whole batch is one undo step (swaps like a↔b work)
+- **Auto-organiser** (Tools menu): rules such as "move `*.pdf` from Downloads to Documents/PDFs after
+  3 days"; match by pattern, age and size; move, copy or send to Trash; targets can use
+  `{type} {ext} {year} {month}`; Preview (Dry Run) shows exactly what would happen; optional
+  automatic run every N minutes; runs go through the operation queue and are undoable.
+  Rules are stored in `organizer-rules.json` in the app's config folder
 
 ## Architecture
 
@@ -57,6 +65,9 @@ src/
     search/searchservice.*    Background indexing, file watching, async search
     duplicates/duplicatefinder.*  Size → partial hash → full hash; hard-link replacement
     diskusage/diskanalyzer.*  Recursive size tree and squarified treemap layout
+    rename/batchrename.*      Batch rename: find/replace, templates, clash detection
+    organizer/rule.*          Organiser rules, planning (dry run), JSON storage
+    organizer/organizerservice.*  Rule storage, async planning, scheduler, applying via the queue
     services/fileoperation.*  Operation/undo data types
     services/fileopsservice.* Service: threaded queue, pause/resume/cancel, undo log
     platform/trash.*          Platform layer: Trash / Recycle Bin, restore
@@ -71,6 +82,8 @@ src/
     duplicatesdialog.*        Duplicate review and clean-up
     diskusagedialog.*, treemapwidget.*  Disk usage view
     conflictprompt.*          Replace / Skip / Keep both dialog
+    batchrenamedialog.*       Batch rename with live preview
+    organizerdialog.*         Rule editor, dry-run preview, schedule
     pathbar.*                 Breadcrumb / editable path bar
     operationqueuewidget.*    Progress rows with pause/resume/cancel
     propertiesdialog.*        Item properties
